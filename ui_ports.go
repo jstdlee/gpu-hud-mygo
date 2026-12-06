@@ -11,6 +11,18 @@ import (
 
 var scopeKeys = [4]string{"scopeLocal", "scopeLan", "scopeAll", "scopeOther"}
 
+// portCols are the port table's columns: port, address and category
+// keep narrow draggable widths, the process column grows so the table
+// fills the window (D 2026-12-06 round 8 items 1 and 4).
+var portCols = []tableCol{
+	{key: "port.port", def: 56, min: 40},
+	{key: "port.addr", def: 150, min: 60},
+	{key: "port.type", def: 64, min: 44},
+	{grow: true},
+}
+
+var portLabels = []string{"colPort", "colAddr", "colType", "colProc"}
+
 func scopeIndex(name string) int {
 	switch name {
 	case "local":
@@ -39,9 +51,10 @@ func (a *app) portsPanel(c *ui.Context) {
 	cfg := a.cfg
 	a.mu.Unlock()
 
-	// IP line.
+	// IP line: the addresses wrap onto as many lines as they need
+	// (D 2026-12-06 round 8 item 3) instead of overflowing the window.
 	if len(addrs) > 0 {
-		ui.Row(c).Gap(10).Children(func() {
+		ui.Row(c).Gap(10).Wrap().Children(func() {
 			ui.Text(c, tr("ip")).FontSize(fs(11)).TextColor(colInk2)
 			for _, ad := range addrs {
 				ad := ad
@@ -114,22 +127,36 @@ func (a *app) portsPanel(c *ui.Context) {
 	}
 
 	// Table: 1 px frame around header and rows, underlined header, thin
-	// column separators (D 2026-12-06 round 7). Every column sorts.
+	// column separators (D 2026-12-06 round 7). Every column sorts. The
+	// process column grows so the table fills the window (round 8
+	// item 1); the boundaries drag (item 4); address cells wrap onto
+	// multiple lines and rows grow to fit (item 3).
+	widths := a.colWidthsOf(portCols)
+	seps := colSepX(widths)
 	tableFrame(c, func() {
-		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw(60, 210, 280)).Children(func() {
-			sortHeader(c, &a.portSort, tr("colPort"), 60, 0)
-			sortHeader(c, &a.portSort, tr("colAddr"), 150, 1)
-			sortHeader(c, &a.portSort, tr("colType"), 70, 2)
-			sortHeader(c, &a.portSort, tr("colProc"), 0, 3)
+		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw()).Children(func() {
+			for i := range portCols {
+				w := float32(0)
+				if !portCols[i].grow {
+					w = widths[i]
+				}
+				sortHeader(c, &a.portSort, tr(portLabels[i]), w, i)
+				if i < len(portCols)-1 {
+					a.colHandle(c, portCols, i)
+				}
+			}
 		})
 		for _, r := range rows {
 			s := r.s
-			ui.Row(c).Height(24).Padding(0, 8).Draw(rowSepDraw(60, 210, 280)).Children(func() {
-				ui.Text(c, fmt.Sprint(s.Port)).FontSize(fs(12)).Font("monospace").TextColor(colInk).Width(60)
+			ui.Row(c).Padding(3, 8).Draw(rowSepDraw(seps...)).Children(func() {
+				ui.Text(c, fmt.Sprint(s.Port)).FontSize(fs(12)).Font("monospace").TextColor(colInk).Width(widths[0])
+				colSpacer(c)
 				ui.Text(c, s.Addr).FontSize(fs(11)).Font("monospace").
-					TextColor(scopeCol[scopeIndex(s.Scope)]).Width(150).SingleLine()
-				ui.Text(c, tr(r.cat.name)).FontSize(fs(11)).TextColor(r.cat.col).Width(70)
-				ui.Text(c, r.proc).FontSize(fs(11)).Font("monospace").TextColor(colInk2).SingleLine()
+					TextColor(scopeCol[scopeIndex(s.Scope)]).Width(widths[1]).Wrap()
+				colSpacer(c)
+				ui.Text(c, tr(r.cat.name)).FontSize(fs(11)).TextColor(r.cat.col).Width(widths[2])
+				colSpacer(c)
+				ui.Text(c, r.proc).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Grow(1).SingleLine()
 			})
 		}
 	})

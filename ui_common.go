@@ -27,11 +27,18 @@ func fs(v float32) float32 { return v * fontSizeScale }
 // frame from the 显示历史曲线 setting.
 var showHistoryOn = true
 
+// mib formats a byte count for the tables: bytes under 1 KiB, whole MiB
+// under 1 GiB, and GiB with one decimal above it (D 2026-12-06 round 8
+// item 2: a 44.3 GiB process reads 44.3GiB, not 45000+ MiB).
 func mib(b uint64) string {
-	if b < 1024 {
+	switch {
+	case b < 1024:
 		return fmt.Sprintf("%d B", b)
+	case b < 1024<<20:
+		return fmt.Sprintf("%.0f MiB", float64(b)/(1<<20))
+	default:
+		return fmt.Sprintf("%.1fGiB", float64(b)/(1<<30))
 	}
-	return fmt.Sprintf("%.0f MiB", float64(b)/(1<<20))
 }
 
 func pct(v int64) string {
@@ -222,4 +229,102 @@ func iconButtonIcon(c *ui.Context, name string, col ui.Color, tap func()) {
 	iconButton(c, func(p *ui.Painter, r ui.Rect) {
 		drawIconImage(p, ui.Rect{X: r.X + 5, Y: r.Y + 5, W: r.W - 10, H: r.H - 10}, name, col)
 	}, tap)
+}
+
+// colHandleW is the flow width a table's boundary drag handles take in
+// a header row; body rows carry matching spacers so the columns line up
+// (D 2026-12-06 round 8 item 4).
+const colHandleW = 6
+
+// tableCol is one column of a resizable table. key names the width
+// persisted in the settings ("gpu.pid" & co.); grow marks the column
+// that takes all the row's remaining width, so the table always fills
+// the window; def and min bound the drag.
+type tableCol struct {
+	key  string
+	def  float32
+	min  float32
+	grow bool
+}
+
+// colWidthsOf resolves a table's column widths: the persisted drag
+// width when there is one, the column's default otherwise. The grow
+// column resolves to 0 — flex fills it at layout time.
+func (a *app) colWidthsOf(cols []tableCol) []float32 {
+	out := make([]float32, len(cols))
+	for i, col := range cols {
+		if col.grow {
+			continue
+		}
+		if w, ok := a.cfg.colWidths[col.key]; ok && w >= float64(col.min) {
+			out[i] = float32(w)
+		} else {
+			out[i] = col.def
+		}
+	}
+	return out
+}
+
+// colSepX returns the x offset of every column boundary in the row's
+// content-box coordinates: the cumulative column widths plus the drag
+// handles' flow width, each boundary at its handle's centre.
+func colSepX(widths []float32) []float32 {
+	var out []float32
+	x := float32(0)
+	for i := 0; i < len(widths)-1; i++ {
+		x += widths[i] + colHandleW
+		out = append(out, x-colHandleW/2)
+	}
+	return out
+}
+
+// dragColCol adjusts one boundary's width after a drag: the fixed
+// column left of the boundary, or — when that column grows with the
+// table — the first fixed column right of it. The width persists in
+// the settings (watchCfg writes config.json).
+func (a *app) dragColCol(cols []tableCol, i int, dx float32) {
+	target := i
+	if cols[i].grow {
+		target = i + 1
+		dx = -dx
+	}
+	if cols[target].grow {
+		return
+	}
+	w := a.colWidthsOf(cols)[target] + dx
+	w = max(w, cols[target].min)
+	w = min(w, 480)
+	if a.cfg.colWidths == nil {
+		a.cfg.colWidths = map[string]float64{}
+	}
+	a.cfg.colWidths[cols[target].key] = float64(w)
+}
+
+// colHandle draws one boundary's drag handle inside a table header:
+// an invisible strip with a resize cursor carrying the boundary line,
+// which brightens while hovered or dragged. Pressing it and moving
+// resizes the column (dragColCol); frames keep coming while the press
+// lasts, so the drag is smooth.
+func (a *app) colHandle(c *ui.Context, cols []tableCol, i int) {
+	h := ui.Box(c).Width(colHandleW).Height(26).Cursor(ui.CursorResizeEW)
+	held := false
+	if dx, _, ok := h.Dragged(); ok {
+		held = true
+		if dx != 0 {
+			a.dragColCol(cols, i, dx)
+		}
+	}
+	line := colLine
+	if held || h.Hovered() {
+		line = colPrimary
+	}
+	h.Draw(func(p *ui.Painter, r ui.Rect) {
+		p.Line(r.X+r.W/2, r.Y+3, r.X+r.W/2, r.Y+r.H-3, 1, line)
+	})
+}
+
+// colSpacer is the body-row counterpart of a header's drag handle:
+// the same flow width, invisible, keeping the columns aligned.
+func colSpacer(c *ui.Context) {
+	ui.Box(c).Width(colHandleW).Height(24)
 }

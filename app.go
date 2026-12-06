@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -35,11 +36,11 @@ type app struct {
 	hosts []*hostState // index 0 local, then each enabled remote
 
 	// UI state.
-	collapsed    bool
-	settingsWin  *mygo.Window // the settings' own OS window (round 7 item 11); nil while closed
-	settingsTitle string      // the settings window's current title, for language sync
-	selectedHost int // index into hosts; the list below shows this host
-	listTab       int // 0 gpu procs, 1 all procs, 2 ports
+	collapsed     bool
+	settingsWin   *mygo.Window // the settings' own OS window (round 7 item 11); nil while closed
+	settingsTitle string       // the settings window's current title, for language sync
+	selectedHost  int          // index into hosts; the list below shows this host
+	listTab       int          // 0 gpu procs, 1 all procs, 2 ports
 	scope         [4]bool
 	showUDP       bool
 	procTree      bool           // process tabs: tree view by ppid instead of flat
@@ -67,11 +68,56 @@ type app struct {
 	saveTimer      *time.Timer
 	savedCfg       string
 	lastIntervalMS float64
+	// lastWinOpacity is the window opacity already pushed to the OS
+	// windows; applyDerived only calls SetOpacity when it differs.
+	lastWinOpacity float64
 
 	// FPS of UI frames, counted in the view.
 	fps      float64
 	fpsN     int
 	fpsSince time.Time
+
+	// lastSig is the data fingerprint of the frame before the current
+	// one; the view compares it to decide between an immediate redraw
+	// and the idle frame delay (round 8 item 6). View-goroutine only.
+	lastSig [hostSigMax * sigLen]uint64
+}
+
+// hostSigMax is how many hosts the data fingerprint covers, sigLen the
+// words per host (GPU util, GPU mem used, CPU %, RAM used, and the
+// three list lengths).
+const (
+	hostSigMax = 3
+	sigLen     = 6
+)
+
+// dataSig fingerprints what the dashboard shows across the first
+// hostSigMax hosts. The samplers replace each snapshot every tick even
+// when the readings are identical, so the fingerprint reads values, not
+// pointers or sequence numbers: an idle machine keeps the same
+// fingerprint and the view stays at the idle frame rate.
+func (a *app) dataSig() (sig [hostSigMax * sigLen]uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i, h := range a.hosts {
+		if i >= hostSigMax {
+			break
+		}
+		s := h.snap
+		if s == nil {
+			continue
+		}
+		o := i * sigLen
+		if len(s.Gpus) > 0 {
+			sig[o] = uint64(s.Gpus[0].Util)
+			sig[o+1] = s.Gpus[0].MemUsed
+		}
+		sig[o+2] = math.Float64bits(s.CpuUtil)
+		sig[o+3] = s.RamUsed
+		sig[o+4] = uint64(len(s.GpuProcs))
+		sig[o+5] = uint64(len(s.SysProcs)) | uint64(len(s.Socks))<<32
+	}
+	return sig
 }
 
 func newApp() *app {
@@ -111,6 +157,17 @@ func (a *app) applyDerived() {
 		if t := "GPU HUD · " + tr("settings"); t != a.settingsTitle {
 			a.settingsTitle = t
 			sw.SetTitle(t)
+		}
+	}
+	// The single 窗口不透明度 slider (round 8 item 8) drives the whole
+	// window surface through mygo's window-level opacity — background
+	// and content together, composited by the WM — on both windows.
+	if a.cfg.winOpacity != a.lastWinOpacity {
+		a.lastWinOpacity = a.cfg.winOpacity
+		v := clamp01(a.cfg.winOpacity)
+		w.SetOpacity(v)
+		if sw := a.settingsWin; sw != nil && !sw.IsDestroyed() {
+			sw.SetOpacity(v)
 		}
 	}
 	if a.cfg.intervalMS != a.lastIntervalMS {

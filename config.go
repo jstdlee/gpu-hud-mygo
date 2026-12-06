@@ -46,26 +46,26 @@ func configPath() (string, error) {
 // settingsJSON is the on-disk shape of settings: exported mirror with
 // JSON tags, colours as "#rrggbbaa" strings.
 type settingsJSON struct {
-	DarkMode     bool         `json:"darkMode"`
-	Language     string       `json:"language"`
-	WinAlpha     float64      `json:"winAlpha"`
-	BgOpacity    float64      `json:"bgOpacity"`
-	ContentOpa   float64      `json:"contentOpa"`
-	BgColor      string       `json:"bgColor"`
-	Accent       string       `json:"accent"`
-	FontSize     float64      `json:"fontSize"`
-	ImagePath    string       `json:"imagePath"`
-	ImageMode    string       `json:"imageMode"`
-	ImageScale   float64      `json:"imageScale"`
-	ImageOpacity float64      `json:"imageOpacity"`
-	AlwaysOnTop  bool         `json:"alwaysOnTop"`
-	LockPos      bool         `json:"lockPos"`
-	ShowHistory  bool         `json:"showHistory"`
-	IntervalMS   float64      `json:"intervalMS"`
-	Remotes      []remoteJSON `json:"remotes"`
-	PortLLM      string       `json:"portLLM"`
-	PortWeb      string       `json:"portWeb"`
-	PortProxy    string       `json:"portProxy"`
+	DarkMode     bool               `json:"darkMode"`
+	Language     string             `json:"language"`
+	WinOpacity   float64            `json:"winOpacity"`
+	BgOpacity    float64            `json:"bgOpacity"`
+	BgColor      string             `json:"bgColor"`
+	Accent       string             `json:"accent"`
+	FontSize     float64            `json:"fontSize"`
+	ImagePath    string             `json:"imagePath"`
+	ImageMode    string             `json:"imageMode"`
+	ImageScale   float64            `json:"imageScale"`
+	ImageOpacity float64            `json:"imageOpacity"`
+	AlwaysOnTop  bool               `json:"alwaysOnTop"`
+	LockPos      bool               `json:"lockPos"`
+	ShowHistory  bool               `json:"showHistory"`
+	IntervalMS   float64            `json:"intervalMS"`
+	Remotes      []remoteJSON       `json:"remotes"`
+	PortLLM      string             `json:"portLLM"`
+	PortWeb      string             `json:"portWeb"`
+	PortProxy    string             `json:"portProxy"`
+	ColWidths    map[string]float64 `json:"colWidths,omitempty"`
 }
 
 type remoteJSON struct {
@@ -94,14 +94,15 @@ func parseColor(s string, fb ui.Color) (out ui.Color) {
 func settingsToJSON(s settings) settingsJSON {
 	j := settingsJSON{
 		DarkMode: s.darkMode, Language: s.language,
-		WinAlpha: s.winAlpha, BgOpacity: s.bgOpacity, ContentOpa: s.contentOpa,
+		WinOpacity: s.winOpacity, BgOpacity: s.bgOpacity,
 		BgColor: colorHex(s.bgColor), Accent: colorHex(s.accent),
-		FontSize: s.fontSize,
+		FontSize:  s.fontSize,
 		ImagePath: s.imagePath, ImageMode: s.imageMode,
 		ImageScale: s.imageScale, ImageOpacity: s.imageOpacity,
 		AlwaysOnTop: s.alwaysOnTop, LockPos: s.lockPos, ShowHistory: s.showHistory,
 		IntervalMS: s.intervalMS,
 		PortLLM:    s.portLLM, PortWeb: s.portWeb, PortProxy: s.portProxy,
+		ColWidths: s.colWidths,
 	}
 	for _, r := range s.remotes {
 		j.Remotes = append(j.Remotes, remoteJSON{Name: r.name, Enabled: r.enabled})
@@ -128,11 +129,22 @@ func loadSettings() settings {
 		return s
 	}
 	s.darkMode, s.language = j.DarkMode, j.Language
-	s.bgOpacity, s.contentOpa = j.BgOpacity, j.ContentOpa
-	// winAlpha is new in round 7: a config written before it has no key,
-	// and its zero must not make the window invisible.
-	if bytes.Contains(b, []byte(`"winAlpha"`)) {
-		s.winAlpha = j.WinAlpha
+	s.bgOpacity = j.BgOpacity
+	// winOpacity replaces the round-7 winAlpha + contentOpa pair (round
+	// 8 item 8). A config that already carries the key loads directly;
+	// an older one migrates once — the product of the two old alphas is
+	// the closest single value to how they compounded on screen — and
+	// every later save writes only the new field.
+	if bytes.Contains(b, []byte(`"winOpacity"`)) {
+		s.winOpacity = j.WinOpacity
+	} else if bytes.Contains(b, []byte(`"winAlpha"`)) || bytes.Contains(b, []byte(`"contentOpa"`)) {
+		var legacy struct {
+			WinAlpha   float64 `json:"winAlpha"`
+			ContentOpa float64 `json:"contentOpa"`
+		}
+		if json.Unmarshal(b, &legacy) == nil {
+			s.winOpacity = clamp01(legacy.WinAlpha * legacy.ContentOpa)
+		}
 	}
 	s.bgColor = parseColor(j.BgColor, s.bgColor)
 	s.accent = parseColor(j.Accent, s.accent)
@@ -142,6 +154,12 @@ func loadSettings() settings {
 	s.alwaysOnTop, s.lockPos, s.showHistory = j.AlwaysOnTop, j.LockPos, j.ShowHistory
 	s.intervalMS = j.IntervalMS
 	s.portLLM, s.portWeb, s.portProxy = j.PortLLM, j.PortWeb, j.PortProxy
+	if len(j.ColWidths) > 0 {
+		s.colWidths = make(map[string]float64, len(j.ColWidths))
+		for k, v := range j.ColWidths {
+			s.colWidths[k] = v
+		}
+	}
 	if j.Remotes != nil {
 		s.remotes = s.remotes[:0]
 		for _, r := range j.Remotes {

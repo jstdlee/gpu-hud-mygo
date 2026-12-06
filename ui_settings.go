@@ -37,11 +37,17 @@ func (a *app) openSettings() {
 	}
 	title := "GPU HUD · " + tr("settings")
 	sw := mygo.NewWindow(mygo.WindowOptions{
-		Title:       title,
-		Width:       460,
-		Height:      660,
-		X:           x,
-		Y:           y,
+		Title:  title,
+		Width:  460,
+		Height: 660,
+		X:      x,
+		Y:      y,
+		// Frameless (D 2026-12-06 round 8 item 5): the window keeps its
+		// own title row — drag region and close button — so the OS
+		// decorations would only double the chrome. Opacity follows the
+		// shared 窗口不透明度 (round 8 item 8).
+		Frameless:   true,
+		Opacity:     clamp01(a.cfg.winOpacity),
 		AlwaysOnTop: a.cfg.alwaysOnTop,
 		Content:     ui.View(a.settingsView),
 	})
@@ -118,20 +124,18 @@ func (a *app) settingsAppearance(c *ui.Context) {
 			langs := []string{"简体中文", "English"}
 			ui.Select(c, &a.cfg.language, langs)
 		})
+		// The single 窗口不透明度 slider (round 8 item 8) replaces the
+		// old winAlpha + contentOpa pair: it drives window-level
+		// opacity on both windows via applyDerived, live.
 		settingsRow(c, tr("winOpacity"), func() {
-			if ui.Slider(c, &a.cfg.winAlpha, 0, 1).Changed() {
+			if ui.Slider(c, &a.cfg.winOpacity, 0, 1).Changed() {
 			}
-			ui.Text(c, fmt.Sprintf("%.2f", a.cfg.winAlpha)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
+			ui.Text(c, fmt.Sprintf("%.2f", a.cfg.winOpacity)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
 		})
 		settingsRow(c, tr("bgOpacity"), func() {
 			if ui.Slider(c, &a.cfg.bgOpacity, 0, 1).Changed() {
 			}
 			ui.Text(c, fmt.Sprintf("%.2f", a.cfg.bgOpacity)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
-		})
-		settingsRow(c, tr("contentOpa"), func() {
-			if ui.Slider(c, &a.cfg.contentOpa, 0, 1).Changed() {
-			}
-			ui.Text(c, fmt.Sprintf("%.2f", a.cfg.contentOpa)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
 		})
 		settingsRow(c, tr("bgColor"), func() {
 			ui.ColorWell(c, &a.cfg.bgColor)

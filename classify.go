@@ -29,11 +29,15 @@ const hudWidth = 506
 // settings holds every in-memory setting of the panel. Persistence comes
 // later; the fields start at the stitch's defaults.
 type settings struct {
-	darkMode     bool
-	language     string
-	winAlpha     float64
+	darkMode bool
+	language string
+	// winOpacity is the single 窗口不透明度 (D 2026-12-06 round 8
+	// item 8): it drives mygo's window-level SetOpacity on the main
+	// and settings windows, so the whole window surface — background
+	// and content alike — turns transparent together under WM
+	// compositing. It replaces the old winAlpha + contentOpa pair.
+	winOpacity   float64
 	bgOpacity    float64
-	contentOpa   float64
 	bgColor      ui.Color
 	accent       ui.Color
 	fontSize     float64
@@ -50,15 +54,18 @@ type settings struct {
 	portLLM      string
 	portWeb      string
 	portProxy    string
+	// colWidths holds the user-dragged table column widths (round 8
+	// item 4), keyed "<table>.<column>"; missing keys fall back to the
+	// column's default width.
+	colWidths map[string]float64
 }
 
 func defaultSettings() settings {
 	return settings{
 		darkMode:     true,
 		language:     "简体中文",
-		winAlpha:     1.0,
+		winOpacity:   1.0,
 		bgOpacity:    0.79,
-		contentOpa:   1.0,
 		bgColor:      ui.Hex("#0D0F12"),
 		accent:       ui.Hex("#24C568"),
 		fontSize:     15,

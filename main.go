@@ -39,9 +39,12 @@ func main() {
 			Title: "GPU HUD",
 			Width: hudWidth,
 			// Transparent gives the window an RGBA visual and an alpha-aware
-			// GL surface, so the 窗口背景透明度 slider can blend the whole
-			// window with the desktop (D 2026-12-06 round 7).
+			// GL surface (D 2026-12-06 round 7); the 窗口不透明度 slider then
+			// drives the whole window surface through window-level
+			// opacity (round 8 item 8), applied here at creation and
+			// live via applyDerived's SetOpacity.
 			Transparent: true,
+			Opacity:     clamp01(a.cfg.winOpacity),
 			Height:      780,
 			Frameless:   true,
 			AlwaysOnTop: a.cfg.alwaysOnTop,

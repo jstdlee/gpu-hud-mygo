@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"hud/core/hudcore"
 
@@ -12,22 +13,35 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// view is the mygo native UI entry: rebuild everything each frame and
-// ask for the next one, which also feeds the FPS counter. Each frame
-// also syncs the derived settings state (font scale, window size,
-// always-on-top) and schedules a debounced config save.
+// idleFrameDelay caps the render rate while no reading changes: the
+// view is data-driven (D 2026-12-06 round 8 item 6) — a changed
+// snapshot asks for a frame at once, an idle one waits ~7 fps — so an
+// untouched dashboard costs a fraction of the old per-vsync render
+// (measured 25% → ~4% at idle; pointer events still rebuild on their
+// own, so interaction stays immediate).
+const idleFrameDelay = 150 * time.Millisecond
+
+// view is the mygo native UI entry: rebuild everything and schedule the
+// next frame — immediately when the data changed, at idleFrameDelay
+// otherwise (item 6); pointer, key and window events rebuild on their
+// own. Each frame also syncs the derived settings state (font scale,
+// window size, always-on-top) and schedules a debounced config save.
 func (a *app) view(c *ui.Context) {
-	c.AnimationFrame()
 	a.fpsTick()
+	if sig := a.dataSig(); sig != a.lastSig {
+		a.lastSig = sig
+		c.AnimationFrame()
+	} else {
+		c.After(idleFrameDelay)
+	}
 	a.applyDerived()
 	a.watchCfg()
-	// The window is created transparent (main.go); the root background
-	// carries the 窗口背景透明度 setting's alpha, so the slider blends the
-	// whole window with the desktop. It is separate from 背景不透明度,
-	// which scales the background image below.
-	bgA := uint8(clamp01(a.cfg.winAlpha) * 255)
+	// The root background is fully opaque; the 窗口不透明度 slider
+	// (round 8 item 8) turns the whole window surface — background and
+	// content alike — transparent through window-level opacity applied
+	// in applyDerived, not through per-layer alpha any more.
 	root := ui.Themed(c, a.hudTheme()).Fill().
-		Background(ui.Color{R: a.cfg.bgColor.R, G: a.cfg.bgColor.G, B: a.cfg.bgColor.B, A: bgA})
+		Background(ui.Color{R: a.cfg.bgColor.R, G: a.cfg.bgColor.G, B: a.cfg.bgColor.B, A: 255})
 	if a.cfg.imagePath != "" {
 		root = root.Draw(func(p *ui.Painter, r ui.Rect) { a.drawBackground(p, r) })
 	}
@@ -85,7 +99,7 @@ func (a *app) body(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		a.header(c)
 		if !a.collapsed {
-			ui.Scroll(c).Fill().Opacity(float32(clamp01(a.cfg.contentOpa))).Children(func() {
+			ui.Scroll(c).Fill().Children(func() {
 				ui.Column(c).Fill().Padding(12, 12, 12, 12).Gap(10).Children(func() {
 					a.hostBlocks(c)
 					a.hostChips(c)
@@ -330,11 +344,16 @@ func (a *app) listTabs(c *ui.Context) {
 	})
 }
 
-// treeToggle is the Tree/Flat chip pair at the right of a process
-// table's header row, in the stitch's chip style.
+// treeToggle is the Tree/Flat chip pair, in the stitch's chip style.
+// Round 8 item 9 moved it out of the table's header row onto its own
+// right-aligned row above the table, so the header row's width belongs
+// to the columns alone.
 func (a *app) treeToggle(c *ui.Context) {
-	chipToggle(c, "Tree", a.procTree, func() { a.procTree = true })
-	chipToggle(c, "Flat", !a.procTree, func() { a.procTree = false })
+	ui.Row(c).Gap(6).Children(func() {
+		ui.Box(c).Grow(1)
+		chipToggle(c, "Tree", a.procTree, func() { a.procTree = true })
+		chipToggle(c, "Flat", !a.procTree, func() { a.procTree = false })
+	})
 }
 
 // treeRow draws one process row in tree view: one vertical guide line
@@ -379,6 +398,17 @@ func (a *app) walkTree(c *ui.Context, nodes []*treeNode, depth int, seps []float
 	}
 }
 
+// gpuCols are the GPU process table's columns: the name column grows
+// to fill the window (D 2026-12-06 round 8 item 1), the numeric ones
+// keep narrow fixed widths that the boundary handles can drag (item 4).
+var gpuCols = []tableCol{
+	{grow: true},
+	{key: "gpu.pid", def: 70, min: 40},
+	{key: "gpu.mem", def: 90, min: 56},
+	{key: "gpu.sm", def: 50, min: 36},
+	{key: "gpu.cpu", def: 50, min: 36},
+}
+
 // gpuProcTable lists the selected host's GPU processes: name, pid, mem,
 // SM, CPU. Flat view keeps the core's order; tree view nests by ppid;
 // every column header sorts (tree view sorts siblings within a level).
@@ -393,26 +423,37 @@ func (a *app) gpuProcTable(c *ui.Context) {
 	a.mu.Unlock()
 	sortGpuProcs(procs, gs)
 
+	widths := a.colWidthsOf(gpuCols)
+	seps := colSepX(widths)
+
 	cells := func(p hudcore.GpuProc) func(*ui.Context) {
 		return func(c *ui.Context) {
-			ui.Text(c, p.Name).FontSize(fs(12)).Font("monospace").TextColor(colInk).Width(120).SingleLine()
-			ui.Text(c, fmt.Sprint(p.Pid)).FontSize(fs(11)).Font("monospace").TextColor(colInk).Width(70)
-			ui.Text(c, mib(p.MemBytes)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(90)
-			ui.Text(c, pct(p.SmUtil)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(50)
+			ui.Text(c, p.Name).FontSize(fs(12)).Font("monospace").TextColor(colInk).Grow(1).SingleLine()
+			colSpacer(c)
+			ui.Text(c, fmt.Sprint(p.Pid)).FontSize(fs(11)).Font("monospace").TextColor(colInk).Width(widths[1])
+			colSpacer(c)
+			ui.Text(c, mib(p.MemBytes)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(widths[2])
+			colSpacer(c)
+			ui.Text(c, pct(p.SmUtil)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(widths[3])
 			ui.Text(c, fmt.Sprintf("%.0f%%", p.CpuPct)).FontSize(fs(11)).Font("monospace").
 				TextColor(cpuCol(p.CpuPct))
 		}
 	}
 
+	labels := []string{tr("colProc"), tr("colPid"), tr("colMem"), tr("colSm"), tr("colCpu")}
+	a.treeToggle(c)
 	tableFrame(c, func() {
-		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw(120, 190, 280, 330)).Children(func() {
-			sortHeader(c, &a.gpuSort, tr("colProc"), 120, 0)
-			sortHeader(c, &a.gpuSort, tr("colPid"), 70, 1)
-			sortHeader(c, &a.gpuSort, tr("colMem"), 90, 2)
-			sortHeader(c, &a.gpuSort, tr("colSm"), 50, 3)
-			sortHeader(c, &a.gpuSort, tr("colCpu"), 50, 4)
-			ui.Box(c).Grow(1)
-			a.treeToggle(c)
+		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw()).Children(func() {
+			for i := range gpuCols {
+				w := float32(0)
+				if !gpuCols[i].grow {
+					w = widths[i]
+				}
+				sortHeader(c, &a.gpuSort, labels[i], w, i)
+				if i < len(gpuCols)-1 {
+					a.colHandle(c, gpuCols, i)
+				}
+			}
 		})
 		if tree && len(procs) > 0 {
 			ids := make([]int64, len(procs))
@@ -427,10 +468,10 @@ func (a *app) gpuProcTable(c *ui.Context) {
 				}
 				return x.idx < y.idx // default: core order within a level
 			})
-			a.walkTree(c, roots, 0, []float32{120, 190, 280, 330}, func(c *ui.Context, idx int) { cells(procs[idx])(c) })
+			a.walkTree(c, roots, 0, seps, func(c *ui.Context, idx int) { cells(procs[idx])(c) })
 		} else {
 			for _, p := range procs {
-				ui.Row(c).Height(24).Padding(0, 8).Draw(rowSepDraw(120, 190, 280, 330)).Children(func() { cells(p)(c) })
+				ui.Row(c).Height(24).Padding(0, 8).Draw(rowSepDraw(seps...)).Children(func() { cells(p)(c) })
 			}
 		}
 	})
@@ -455,6 +496,16 @@ func snapshotProcs(s *hudcore.Snapshot) []hudcore.GpuProc {
 	return s.GpuProcs
 }
 
+// sysCols are the all-process table's columns: the name column grows
+// to fill the window (round 8 item 1), the numeric ones are narrow and
+// draggable (item 4).
+var sysCols = []tableCol{
+	{grow: true},
+	{key: "sys.pid", def: 70, min: 40},
+	{key: "sys.cpu", def: 60, min: 40},
+	{key: "sys.mem", def: 84, min: 50},
+}
+
 // procTable lists the selected host's system processes; flat view keeps
 // the core's cpu desc, tree view nests by ppid, headers all sort.
 func (a *app) procTable(c *ui.Context) {
@@ -468,24 +519,39 @@ func (a *app) procTable(c *ui.Context) {
 	a.mu.Unlock()
 	sortSysProcs(procs, ss)
 
+	widths := a.colWidthsOf(sysCols)
+	seps := colSepX(widths)
+
 	cells := func(p hudcore.SysProc) func(*ui.Context) {
 		return func(c *ui.Context) {
-			ui.Text(c, p.Name).FontSize(fs(12)).Font("monospace").TextColor(colInk).Width(150).SingleLine()
-			ui.Text(c, fmt.Sprint(p.Pid)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(70)
+			ui.Text(c, p.Name).FontSize(fs(12)).Font("monospace").TextColor(colInk).Grow(1).SingleLine()
+			colSpacer(c)
+			ui.Text(c, fmt.Sprint(p.Pid)).FontSize(fs(11)).Font("monospace").TextColor(colInk2).Width(widths[1])
+			colSpacer(c)
 			ui.Text(c, fmt.Sprintf("%.1f%%", p.CpuPct)).FontSize(fs(11)).Font("monospace").
-				TextColor(cpuCol(p.CpuPct)).Width(60)
-			ui.Text(c, mib(p.Rss*1024)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
+				TextColor(cpuCol(p.CpuPct)).Width(widths[2])
+			colSpacer(c)
+			// p.Rss is already bytes (the Rust core multiplies the
+			// /proc stat page count by 4096); the extra ×1024 this had
+			// showed every RSS 1024× too large (round 8 item 2).
+			ui.Text(c, mib(p.Rss)).FontSize(fs(11)).Font("monospace").TextColor(colInk2)
 		}
 	}
 
+	labels := []string{tr("colProc"), tr("colPid"), tr("colCpu"), tr("colMem")}
+	a.treeToggle(c)
 	tableFrame(c, func() {
-		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw(150, 220, 280)).Children(func() {
-			sortHeader(c, &a.sysSort, tr("colProc"), 150, 0)
-			sortHeader(c, &a.sysSort, tr("colPid"), 70, 1)
-			sortHeader(c, &a.sysSort, tr("colCpu"), 60, 2)
-			sortHeader(c, &a.sysSort, tr("colMem"), 0, 3)
-			ui.Box(c).Grow(1)
-			a.treeToggle(c)
+		ui.Row(c).Height(26).Padding(0, 8).Background(colSurface2).Draw(headerDraw()).Children(func() {
+			for i := range sysCols {
+				w := float32(0)
+				if !sysCols[i].grow {
+					w = widths[i]
+				}
+				sortHeader(c, &a.sysSort, labels[i], w, i)
+				if i < len(sysCols)-1 {
+					a.colHandle(c, sysCols, i)
+				}
+			}
 		})
 		if tree && len(procs) > 0 {
 			ids := make([]int64, len(procs))
@@ -500,10 +566,10 @@ func (a *app) procTable(c *ui.Context) {
 				}
 				return x.idx < y.idx
 			})
-			a.walkTree(c, roots, 0, []float32{150, 220, 280}, func(c *ui.Context, idx int) { cells(procs[idx])(c) })
+			a.walkTree(c, roots, 0, seps, func(c *ui.Context, idx int) { cells(procs[idx])(c) })
 		} else {
 			for _, p := range procs {
-				ui.Row(c).Height(24).Padding(0, 8).Draw(rowSepDraw(150, 220, 280)).Children(func() { cells(p)(c) })
+				ui.Row(c).Height(24).Padding(0, 8).Draw(rowSepDraw(seps...)).Children(func() { cells(p)(c) })
 			}
 		}
 	})
