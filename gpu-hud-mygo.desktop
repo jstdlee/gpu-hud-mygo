@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GPU HUD (mygo)
+Name[zh_CN]=GPU 监视器 (mygo)
+Comment=Always-on-top GPU/VRAM/CPU/RAM monitor — Rust core + mygo native UI
+Comment[zh_CN]=置顶显示 GPU、显存、CPU 与内存占用（Rust 核心 + mygo 原生 UI）
+Exec=/home/leilei/Documents/Alma/2026-12-05/gpu-hud-mygo-rewrite/outputs/gpu-hud-mygo/bin/hud
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=hud

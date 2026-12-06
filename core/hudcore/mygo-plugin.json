@@ -1,0 +1,10 @@
+{
+  "libraries": [
+    {
+      "name": "hudcore",
+      "build": {
+        "cargo": "./rust"
+      }
+    }
+  ]
+}
